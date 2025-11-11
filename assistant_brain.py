@@ -1051,19 +1051,19 @@ class DeltaBrain:
 
     def _capabilities(self, text: str) -> str:
         return (
-            " **My Enhanced Capabilities:**\n"
-            "• **Real Weather**: Live weather data for any city worldwide\n"
-            "• **Live News**: Latest headlines, tech news, and sports news\n"
-            "• **Advanced Math**: Square roots, powers, factorials, trigonometry\n"
-            "• **File Operations**: List files, show directory\n"
-            "• **Web Search**: Google, Wikipedia integration\n"
-            "• **Unit Conversions**: Temperature conversions\n"
-            "• **Reminders**: Set and show personal reminders\n"
-            "• **Games**: Number guessing, rock-paper-scissors\n"
-            "• **Health**: BMI calculator, calorie estimates\n"
-            "• **Productivity**: Decision maker, coin flip, random numbers\n"
-            "• **Applications**: Open Notepad, Browser, Calculator\n"
-            "• **Fun**: Tell jokes, conversational AI with memory\n\n"
+            " My Enhanced Capabilities:\n"
+            "• Real Weather: Live weather data for any city worldwide\n"
+            "• Live News: Latest headlines, tech news, and sports news\n"
+            "• Advanced Math: Square roots, powers, factorials, trigonometry\n"
+            "• File Operations: List files, show directory\n"
+            "• Web Search: Google, Wikipedia integration\n"
+            "• Unit Conversions: Temperature conversions\n"
+            "• Reminders: Set and show personal reminders\n"
+            "• Games: Number guessing, rock-paper-scissors\n"
+            "• Health: BMI calculator, calorie estimates\n"
+            "• Productivity: Decision maker, coin flip, random numbers\n"
+            "• Applications: Open Notepad, Browser, Calculator\n"
+            "• Fun: Tell jokes, conversational AI with memory\n\n"
             "Try: 'weather in London', 'latest news', 'calculate square root of 16', or 'play game'"
         )
 
