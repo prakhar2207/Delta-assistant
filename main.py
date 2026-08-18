@@ -178,8 +178,25 @@ class AutonomousDeltaVoiceApp:
         self.hud.after(2000, self._session_monitor)
 
     def run(self):
+        try:
+            from pyside_avatar_gui import HAS_PYSIDE, PySideAvatarGUI
+            if HAS_PYSIDE:
+                from PySide6.QtWidgets import QApplication
+                app_qt = QApplication.instance()
+                if not app_qt:
+                    app_qt = QApplication(sys.argv)
+                qt_gui = PySideAvatarGUI()
+                qt_gui.show()
+                qt_gui.set_status("🟢 Delta Active — 2D Avatar AI GUI Live", "idle")
+                logger.info("🎨 PySide6 2D Avatar AI GUI launched.")
+                app_qt.exec()
+                return
+        except Exception as e:
+            logger.debug(f"PySide6 launch fallback: {e}")
+
         self.hud.mainloop()
 
 if __name__ == "__main__":
+    import sys
     app = AutonomousDeltaVoiceApp()
     app.run()
