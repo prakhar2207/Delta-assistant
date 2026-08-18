@@ -39,7 +39,7 @@ class SmoothVoiceWaveAvatar:
         # Create visual elements
         self._create_smooth_elements()
         
-        print("✨ Smooth voice wave avatar created")
+        print("[Avatar] Smooth voice wave avatar created")
     
     def _create_smooth_elements(self):
         """Create smooth visual elements"""

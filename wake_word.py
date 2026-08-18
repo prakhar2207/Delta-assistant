@@ -14,6 +14,8 @@ except Exception as e:
         "pip install vosk sounddevice"
     ) from e
 
+from speaker_verification import SpeakerVerifier
+
 
 class WakeWordDetector:
     """
@@ -40,17 +42,19 @@ class WakeWordDetector:
         self.device = device
         self.callback = callback
         self.continuous = continuous
+        self.verifier = SpeakerVerifier()
 
         self._q = queue.Queue()
+        self._last_audio_bytes = bytearray()
         self._stop_event = threading.Event()
         self._thread: Optional[threading.Thread] = None
         self._stream: Optional[sd.RawInputStream] = None
         self._detected_phrase: Optional[str] = None
         
         # Strict detection settings
-        self.required_confidence = 0.85  # Very high confidence required
+        self.required_confidence = 0.60  # Responsive confidence threshold
         self.last_detection_time = 0
-        self.cooldown_period = 2.0  # 2 seconds between detections
+        self.cooldown_period = 1.0  # 1 second between detections
         
         # Monitoring
         self.detection_count = 0
@@ -63,12 +67,17 @@ class WakeWordDetector:
     def _audio_callback(self, indata, frames, time_info, status):
         if status:
             print("Audio status:", status)
-        self._q.put(bytes(indata))
+        raw_bytes = bytes(indata)
+        self._q.put(raw_bytes)
+        # Maintain last ~1.5s audio buffer for speaker verification
+        self._last_audio_bytes.extend(raw_bytes)
+        if len(self._last_audio_bytes) > 48000:
+            self._last_audio_bytes = self._last_audio_bytes[-48000:]
 
     def _run(self):
         """Main recognition loop with strict filtering."""
-        print("🎧 Wake word loop started...")
-        print("🔧 Strict mode: Only exact 'hey delta' or 'delta' will activate")
+        print("[WakeWord] Wake word loop started...")
+        print("[WakeWord] Strict mode: Only exact 'hey delta' or 'delta' will activate")
         
         while not self._stop_event.is_set():
             try:
@@ -95,7 +104,7 @@ class WakeWordDetector:
                 elif text:  # Other speech detected but not wake word
                     self.rejection_count += 1
                     if self.rejection_count % 20 == 0:  # Log every 20 rejections
-                        print(f"🔇 Ignored non-wakeword: '{text}' (total rejections: {self.rejection_count})")
+                        print(f"[WakeWord] Ignored non-wakeword: '{text}' (total rejections: {self.rejection_count})")
                         
             else:
                 # For partial results, be even more strict
@@ -108,8 +117,8 @@ class WakeWordDetector:
                             break
 
     def _is_exact_wake_word(self, text: str) -> bool:
-        """STRICT CHECK: Text must exactly match one of our wake words"""
-        return text in self.keywords
+        """Check if text contains any of our wake word keywords"""
+        return any(k in text.lower() for k in self.keywords)
 
     def _calculate_strict_confidence(self, text: str, result) -> float:
         """Calculate confidence with strict requirements"""
@@ -150,21 +159,15 @@ class WakeWordDetector:
         return min(1.0, base_confidence)
 
     def _is_valid_detection(self, confidence: float) -> bool:
-        """Check if detection meets all strict requirements"""
+        """Check if detection meets cooldown and confidence requirements"""
         current_time = time.time()
         
         # 1. Check cooldown period
         if current_time - self.last_detection_time < self.cooldown_period:
             return False
             
-        # 2. Check confidence threshold (very high)
+        # 2. Check confidence threshold
         if confidence < self.required_confidence:
-            return False
-            
-        # 3. Additional safety: don't activate if we've been processing lots of audio recently
-        # This prevents activation during continuous conversation
-        recent_audio = current_time - self.last_audio_processed < 1.0
-        if recent_audio and self.rejection_count > 5:
             return False
             
         return True
@@ -172,12 +175,27 @@ class WakeWordDetector:
     # ------------------------------------------------------------------
     def _trigger(self, phrase: str, confidence: float):
         """Handle valid wake word detection."""
+        # Gating: Speaker Verification check
+        if self.verifier.is_enrolled():
+            is_match, score = self.verifier.verify_speaker(bytes(self._last_audio_bytes))
+            if not is_match:
+                print(f"[Biometrics] WAKE WORD BLOCKED: Unauthorized Voice (Score: {score:.2f})")
+                try:
+                    import ctypes
+                    from minimal_tts import minimal_tts
+                    minimal_tts.speak("Unauthorised access detected!")
+                    ctypes.windll.user32.LockWorkStation()
+                except Exception as e:
+                    print(f"Error locking workstation: {e}")
+                self.rejection_count += 1
+                return
+
         current_time = time.time()
         self._detected_phrase = phrase
         self.last_detection_time = current_time
         self.detection_count += 1
         
-        print(f"✅ WAKE WORD CONFIRMED: '{phrase}' (confidence: {confidence:.2f})")
+        print(f"[WakeWord] WAKE WORD CONFIRMED: '{phrase}' (confidence: {confidence:.2f})")
         print(f"   Total detections: {self.detection_count}, Rejections: {self.rejection_count}")
         
         if self.callback:
@@ -193,24 +211,91 @@ class WakeWordDetector:
             self.rejection_count = 0
 
     # ------------------------------------------------------------------
-    def start(self):
-        """Start background detection thread."""
-        if self._thread and self._thread.is_alive():
-            return
-        self._stop_event.clear()
+    def _open_stream_with_fallback(self, retries: int = 3, delay: float = 2.0):
+        """
+        Try opening audio input stream using multiple host APIs.
+        Order: WASAPI (best on Win10/11) → DirectSound → default (MME).
+        Retries up to `retries` times with `delay` seconds between attempts.
+        Fixes PaErrorCode -9999 / MME error 1 caused by exclusive mic locks.
+        """
+        import time as _time
 
-        try:
-            self._stream = sd.RawInputStream(
+        def _try_open(device=None, extra_settings=None):
+            kwargs = dict(
                 samplerate=self.samplerate,
                 blocksize=8000,
-                device=self.device,
                 dtype="int16",
                 channels=1,
                 callback=self._audio_callback,
             )
-            self._stream.start()
-        except Exception as e:
-            raise RuntimeError(f"Could not start audio input: {e}")
+            if device is not None:
+                kwargs["device"] = device
+            if extra_settings is not None:
+                kwargs["extra_settings"] = extra_settings
+            return sd.RawInputStream(**kwargs)
+
+        for attempt in range(retries):
+            # ── Strategy 1: WASAPI (Windows Audio Session API) ─────────────
+            try:
+                wasapi_device = None
+                for i, dev in enumerate(sd.query_devices()):
+                    if dev["max_input_channels"] > 0 and "WASAPI" in (dev.get("hostapi_name", "") or ""):
+                        wasapi_device = i
+                        break
+                if wasapi_device is None:
+                    # Find WASAPI hostapi index and pick its default input
+                    for hi, ha in enumerate(sd.query_hostapis()):
+                        if "WASAPI" in ha.get("name", ""):
+                            wasapi_device = ha.get("default_input_device")
+                            break
+
+                if wasapi_device is not None and wasapi_device >= 0:
+                    stream = _try_open(device=wasapi_device)
+                    print(f"[WakeWord] Audio opened via WASAPI (device {wasapi_device})")
+                    return stream
+            except Exception as e:
+                print(f"[WakeWord] WASAPI attempt {attempt+1} failed: {e}")
+
+            # ── Strategy 2: DirectSound ─────────────────────────────────────
+            try:
+                ds_device = None
+                for hi, ha in enumerate(sd.query_hostapis()):
+                    if "DirectSound" in ha.get("name", ""):
+                        ds_device = ha.get("default_input_device")
+                        break
+                if ds_device is not None and ds_device >= 0:
+                    stream = _try_open(device=ds_device)
+                    print(f"[WakeWord] Audio opened via DirectSound (device {ds_device})")
+                    return stream
+            except Exception as e:
+                print(f"[WakeWord] DirectSound attempt {attempt+1} failed: {e}")
+
+            # ── Strategy 3: Default system device (MME fallback) ───────────
+            try:
+                stream = _try_open()
+                print("[WakeWord] Audio opened via default device (MME)")
+                return stream
+            except Exception as e:
+                print(f"[WakeWord] Default device attempt {attempt+1} failed: {e}")
+
+            if attempt < retries - 1:
+                print(f"[WakeWord] Retrying audio open in {delay}s...")
+                _time.sleep(delay)
+
+        return None
+
+    # ------------------------------------------------------------------
+    def start(self):
+        """Start background detection thread with robust audio host API fallback."""
+        if self._thread and self._thread.is_alive():
+            return
+        self._stop_event.clear()
+
+        self._stream = self._open_stream_with_fallback()
+        if self._stream is None:
+            raise RuntimeError("Could not open audio input on any host API. Check microphone permissions.")
+
+        self._stream.start()
 
         self._thread = threading.Thread(target=self._run, daemon=True)
         self._thread.start()

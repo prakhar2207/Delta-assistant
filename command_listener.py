@@ -2,43 +2,49 @@ import speech_recognition as sr
 import time
 from typing import Optional, Tuple
 import logging
+import re
+
+from speaker_verification import SpeakerVerifier
 
 class ImprovedListener:
     def __init__(self):
         self.recognizer = sr.Recognizer()
         
-        # Optimized settings for better recognition
-        self.recognizer.energy_threshold = 400  # Increased to filter background noise
+        # Optimized speech recognition thresholds for clear voice capture
+        self.recognizer.energy_threshold = 300
         self.recognizer.dynamic_energy_threshold = True
         self.recognizer.dynamic_energy_adjustment_damping = 0.15
-        self.recognizer.pause_threshold = 1.0  # Increased pause threshold
-        self.recognizer.phrase_threshold = 0.3
-        self.recognizer.non_speaking_duration = 0.5
+        self.recognizer.pause_threshold = 0.8
+        self.recognizer.phrase_threshold = 0.2
+        self.recognizer.non_speaking_duration = 0.4
         
         self.logger = logging.getLogger("ImprovedListener")
         self.microphone_initialized = False
         
-        # Initialize microphone only once
+        # Speaker verification engine
+        self.verifier = SpeakerVerifier()
+        
+        # Initialize microphone instance
         self._init_microphone()
 
     def _init_microphone(self):
-        """Initialize microphone once"""
+        """Initialize microphone once without blocking device open"""
         try:
             self.microphone = sr.Microphone()
-            # Adjust for ambient noise during initialization
-            self._adjust_for_ambient_noise()
             self.microphone_initialized = True
-            self.logger.info("Microphone initialized successfully")
+            self.logger.info("Microphone instance ready.")
         except Exception as e:
             self.logger.error(f"Error initializing microphone: {e}")
             self.microphone_initialized = False
 
     def _adjust_for_ambient_noise(self):
-        """Adjust recognizer for ambient noise with better settings"""
+        """Adjust recognizer for ambient noise with robust energy threshold floor"""
         try:
             with self.microphone as source:
-                self.logger.info("Adjusting for ambient noise... (2 seconds)")
-                self.recognizer.adjust_for_ambient_noise(source, duration=2)
+                self.logger.info("Adjusting for ambient noise...")
+                self.recognizer.adjust_for_ambient_noise(source, duration=1.0)
+                if self.recognizer.energy_threshold < 200:
+                    self.recognizer.energy_threshold = 350
                 self.logger.info(f"Energy threshold set to: {self.recognizer.energy_threshold}")
         except Exception as e:
             self.logger.error(f"Error adjusting for ambient noise: {e}")
@@ -73,35 +79,40 @@ class ImprovedListener:
         return False
 
     def _clean_transcript(self, text: str) -> str:
-        """Clean and normalize the transcript"""
+        """Clean and normalize transcript with phonetic misrecognition corrections."""
         if not text:
             return ""
             
-        # Remove extra whitespace and normalize
         cleaned = ' '.join(text.strip().split())
         
-        # Basic grammar corrections for common misrecognitions
         corrections = {
+            "entry cavity": "antigravity",
+            "anti gravity": "antigravity",
+            "close antiquity": "close delta",
+            "mac app": "app",
             "widow": "window",
-            "hey delta": "delta",
-            "build up": "built up",
-            "looked on": "look on",
-            "look nice": "look nice"
+            "whats app": "whatsapp",
+            "what's app": "whatsapp",
+            "whats app web": "whatsapp web",
+            "what's app web": "whatsapp web",
+            "one drive": "onedrive",
+            "one drive web": "onedrive web",
+            "one drive on browser": "onedrive on browser",
+            "ms word": "ms word",
+            "open world": "open word",
+            "open work": "open word",
+            "prakash sing": "prakash singh",
+            "gaming hub": "gaming hub",
         }
         
         for wrong, correct in corrections.items():
             if wrong in cleaned.lower():
-                cleaned = cleaned.replace(wrong, correct)
+                cleaned = re.sub(re.escape(wrong), correct, cleaned, flags=re.IGNORECASE)
                 
         return cleaned
 
     def listen_for_command(self, timeout: int = 10, phrase_time_limit: int = 8) -> Tuple[Optional[str], float]:
-        """
-        Listen for a voice command with improved recognition
-        
-        Returns:
-            Tuple of (transcript, confidence) or (None, 0.0) if no valid command
-        """
+        """Listen for a voice command continuously and verify speaker biometrics."""
         if not self.microphone_initialized:
             self.logger.error("Microphone not initialized")
             return None, 0.0
@@ -109,11 +120,15 @@ class ImprovedListener:
         try:
             self.logger.info("Listening for command...")
             
-            # Use microphone as context manager for each listening session
+            # FR-2.2 Barge-in check: If AI is speaking and user starts talking, halt audio instantly
+            try:
+                from minimal_tts import minimal_tts
+                if minimal_tts.is_speaking:
+                    minimal_tts.stop()
+            except Exception:
+                pass
+            
             with self.microphone as source:
-                # Re-adjust for ambient noise periodically
-                self.recognizer.adjust_for_ambient_noise(source, duration=0.5)
-                
                 try:
                     audio = self.recognizer.listen(
                         source, 
@@ -125,8 +140,18 @@ class ImprovedListener:
                     return None, 0.0
 
             self.logger.info("Processing audio...")
+
+            # ── 1. Voice Biometrics Speaker Verification ─────────────────────
+            if self.verifier.is_enrolled():
+                raw_pcm = audio.get_raw_data(convert_rate=16000, convert_width=2)
+                is_match, score = self.verifier.verify_speaker(raw_pcm, sample_rate=16000)
+                if not is_match:
+                    self.logger.warning(
+                        f"❌ [Biometrics] VOICE MISMATCH DETECTED (Score: {score:.3f} < {self.verifier.similarity_threshold}). Command blocked!"
+                    )
+                    return "UNAUTHORIZED_SPEAKER", 0.0
             
-            # Try multiple recognition strategies
+            # ── 2. Speech Recognition ─────────────────────────────────────────
             transcript, confidence = self._recognize_speech(audio)
             
             if transcript and self._is_valid_command(transcript, confidence):

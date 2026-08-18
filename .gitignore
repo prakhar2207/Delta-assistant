@@ -1,0 +1,46 @@
+# Virtual Environment
+venv/
+env/
+ENV/
+.venv/
+
+# Build & Dist Artifacts
+build/
+dist/
+*.egg-info/
+
+# Large Model Weights (Downloaded automatically)
+model/
+vosk-model-*/
+
+# Python Cache & Bytecode
+__pycache__/
+*.py[cod]
+*$py.class
+*.so
+.pytest_cache/
+
+# Databases & User Secret Files
+*.db
+delta_memory.db
+user_config.json
+user_voiceprint.json
+memory.json
+conversation_history.json
+memory_db/
+
+# Screenshots & Temporary Media
+*.png
+*.jpg
+*.jpeg
+*.mp3
+*.wav
+latest_screenshot.png
+latest_screenshot_*.png
+
+# IDE & OS Artifacts
+.vscode/
+.idea/
+.DS_Store
+Thumbs.db
+*.log

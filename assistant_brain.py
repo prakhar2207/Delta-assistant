@@ -11,6 +11,11 @@ import json
 import time
 import requests
 from typing import Callable, Optional, List, Pattern, Any
+from agents.master_agent import MasterAgent
+try:
+    from agents.memory_engine import memory_engine as _mem
+except Exception:
+    _mem = None
 
 logger = logging.getLogger("delta_brain")
 logger.addHandler(logging.NullHandler())
@@ -20,6 +25,8 @@ Handler = Callable[[str], Optional[str]]
 class DeltaBrain:
     def __init__(self):
         self._handlers: List[Handler] = []
+        self.master_agent = MasterAgent()
+        self.memory = _mem  # local vector memory engine (may be None if unavailable)
         
         # Enhanced memory and context
         self.conversation_history = []
@@ -52,6 +59,9 @@ class DeltaBrain:
         self._register_game_handlers()
         self._register_health_handlers()
         self._register_productivity_handlers()
+        
+        # Load external plugins from plugins/ directory
+        self.load_plugins()
 
     # ========== HANDLER REGISTRATION METHODS ==========
     def add_handler(self, handler: Handler) -> None:
@@ -542,19 +552,60 @@ class DeltaBrain:
         
         return ""
 
+    def process_input(self, text: str) -> str:
+        """Alias for ask() method."""
+        return self.ask(text)
+
     # ========== ENHANCED ASK METHOD ==========
     def ask(self, text: str) -> str:
         if text is None:
             text = ""
         t = text.strip()
+        if t == "UNAUTHORIZED_ACCESS" or t == "UNAUTHORIZED_SPEAKER":
+            try:
+                import ctypes
+                from minimal_tts import minimal_tts
+                minimal_tts.speak("Unauthorised access detected!")
+                ctypes.windll.user32.LockWorkStation()
+            except Exception as e:
+                logger.error(f"Error locking workstation: {e}")
+            return "Unauthorised access detected! Locking laptop."
         if not t:
             return "I didn't catch anything — please type or speak something."
         lower = t.lower()
         
         logger.info(f"Processing command: '{t}'")
-        
+
+        # ── Recall memory command ─────────────────────────────────────────────
+        if any(kw in lower for kw in ["what did i say", "what did i ask", "remind me what", "recall", "what did we talk"]):
+            if self.memory:
+                recent = self.memory.get_recent(3)
+                if recent:
+                    lines = [f"- You said: \"{r['user_text']}\"" for r in recent]
+                    return "Here's what we talked about recently:\n" + "\n".join(lines)
+            return "I don't have any memory of past conversations yet."
+
+        # ── Retrieve semantic memory context ──────────────────────────────────
+        mem_context = ""
+        if self.memory:
+            try:
+                mem_context = self.memory.build_context_prompt(t, top_k=2)
+            except Exception:
+                mem_context = ""
+
+        # ── Priority 1: Master Orchestrator Sub-Agent Delegation ──────────────
+        master_res = self.master_agent.route_and_execute(lower)
+        if master_res:
+            self.remember_context(t, master_res)
+            if self.memory:
+                try:
+                    self.memory.store(t, master_res)
+                except Exception:
+                    pass
+            return master_res
+
         personality_prefix = self._adjust_personality(lower)
-        
+
         for h in self._handlers:
             try:
                 result = h(lower)
@@ -564,26 +615,36 @@ class DeltaBrain:
             if result:
                 full_response = personality_prefix + result
                 self.remember_context(t, full_response)
+                if self.memory:
+                    try:
+                        self.memory.store(t, full_response)
+                    except Exception:
+                        pass
                 return full_response
-                
-        fallback_response = self._smart_fallback(t)
+
+        fallback_response = self._smart_fallback(t, mem_context)
         full_fallback = personality_prefix + fallback_response
         self.remember_context(t, full_fallback)
+        if self.memory:
+            try:
+                self.memory.store(t, full_fallback)
+            except Exception:
+                pass
         return full_fallback
 
-    def _smart_fallback(self, text: str) -> str:
-        """Provide intelligent fallback responses"""
+    def _smart_fallback(self, text: str, mem_context: str = "") -> str:
+        """Provide intelligent fallback responses with memory context."""
         text_lower = text.lower()
-        
+
         math_indicators = ['+', '-', '*', '/', 'plus', 'minus', 'times', 'divided by', 'multiply', 'add', 'subtract']
         if any(indicator in text_lower for indicator in math_indicators):
             return "I can help with calculations! Try saying '2 + 2' or 'calculate 5 times 3'."
-        
+
         context = self.get_context_summary()
         if "reminder" in context.lower():
             return "Would you like me to set another reminder?"
-        
-        return f"I heard: '{text}'. I can help with calculations, weather, news, file operations, web searches, games, and more! Try 'what can you do?'"
+
+        return "I'm not sure how to handle that yet. Try saying 'what can you do?' for a list of commands."
 
     # ========== ENHANCED MATH HANDLERS ==========
     def _add_numbers(self, text: str) -> str:
