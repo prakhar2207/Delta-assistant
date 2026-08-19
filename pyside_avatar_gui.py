@@ -57,14 +57,17 @@ if HAS_PYSIDE:
             self.mouth_open_amount = 0.0
             self.wave_amplitudes = [0.0] * 8
             
-            # Load Human AI Avatar Texture Asset
-            avatar_path = os.path.join(os.path.dirname(__file__), "assets", "human_avatar.jpg")
+            # Load Peeking Human AI Avatar Texture Asset
+            avatar_path = os.path.join(os.path.dirname(__file__), "assets", "peeking_avatar.jpg")
+            if not os.path.exists(avatar_path):
+                avatar_path = os.path.join(os.path.dirname(__file__), "assets", "human_avatar.jpg")
+
             self.human_pixmap = None
             if os.path.exists(avatar_path):
                 raw_pixmap = QPixmap(avatar_path)
                 if not raw_pixmap.isNull():
                     self.human_pixmap = raw_pixmap
-                    logger.info("👤 Loaded 2D Human Face AI Avatar asset.")
+                    logger.info(f"👤 Loaded 2D Human Face AI Avatar asset from {os.path.basename(avatar_path)}.")
 
             # 60 FPS Animation Timer (16ms)
             self.anim_timer = QTimer(self)
@@ -248,16 +251,19 @@ if HAS_PYSIDE:
             self.setMinimumSize(250, 250)
             self.resize(270, 270)
             
-            # Position prominently on bottom-right of primary display
+            # Position peeking from right edge of primary display by default
             try:
                 screen = QApplication.primaryScreen()
                 if screen:
                     screen_geo = screen.availableGeometry()
-                    self.move(max(50, screen_geo.width() - 310), max(50, screen_geo.height() - 310))
+                    # Default: Peeking from right edge, vertically centered
+                    default_x = screen_geo.width() - 160  # Peeking out from right border
+                    default_y = (screen_geo.height() - 270) // 2
+                    self.move(max(50, default_x), max(50, default_y))
                 else:
-                    self.move(400, 300)
+                    self.move(1200, 300)
             except Exception:
-                self.move(400, 300)
+                self.move(1200, 300)
 
             # Single Canvas Widget (NO extra card box, title bar, or buttons)
             layout = QVBoxLayout(self)
