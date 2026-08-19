@@ -28,55 +28,43 @@ class ImprovedListener:
         self._init_microphone()
 
     def _init_microphone(self):
-        """Initialize microphone once without blocking device open"""
+        """Initialize microphone once with fallback to sounddevice if PyAudio is missing"""
         try:
             self.microphone = sr.Microphone()
             self.microphone_initialized = True
             self.logger.info("Microphone instance ready.")
         except Exception as e:
-            self.logger.error(f"Error initializing microphone: {e}")
-            self.microphone_initialized = False
+            self.logger.warning(f"PyAudio Microphone unavailable: {e}. sounddevice recorder active.")
+            self.microphone = None
+            self.microphone_initialized = True
 
     def _adjust_for_ambient_noise(self):
         """Adjust recognizer for ambient noise with robust energy threshold floor"""
-        try:
-            with self.microphone as source:
-                self.logger.info("Adjusting for ambient noise...")
-                self.recognizer.adjust_for_ambient_noise(source, duration=1.0)
-                if self.recognizer.energy_threshold < 200:
-                    self.recognizer.energy_threshold = 350
-                self.logger.info(f"Energy threshold set to: {self.recognizer.energy_threshold}")
-        except Exception as e:
-            self.logger.error(f"Error adjusting for ambient noise: {e}")
+        if self.microphone:
+            try:
+                with self.microphone as source:
+                    self.logger.info("Adjusting for ambient noise...")
+                    self.recognizer.adjust_for_ambient_noise(source, duration=1.0)
+                    if self.recognizer.energy_threshold < 200:
+                        self.recognizer.energy_threshold = 350
+                    self.logger.info(f"Energy threshold set to: {self.recognizer.energy_threshold}")
+            except Exception as e:
+                self.logger.error(f"Error adjusting for ambient noise: {e}")
 
     def _is_valid_command(self, text: str, confidence: float = 0.0) -> bool:
         """Validate if the recognized speech is a meaningful command"""
         if not text or len(text.strip()) == 0:
             return False
             
-        # Filter out low-confidence results
-        if confidence > 0 and confidence < 0.6:  # Increased minimum confidence
+        if confidence > 0 and confidence < 0.5:
             return False
             
         text_lower = text.lower().strip()
-        
-        # Filter out meaningless partial phrases
-        meaningless_phrases = [
-            "the", "a", "an", "and", "or", "but", "in", "on", "at", 
-            "to", "for", "of", "with", "by", "he", "she", "it", "they"
-        ]
-        
+        meaningless_phrases = ["the", "a", "an", "and", "or", "but", "in", "on", "at", "to", "for", "of", "with", "by"]
         words = text_lower.split()
         meaningful_words = [w for w in words if w not in meaningless_phrases and len(w) > 2]
         
-        # Require at least 2 meaningful words or one meaningful word with context
-        if len(meaningful_words) >= 2:
-            return True
-        elif len(meaningful_words) == 1 and len(words) >= 2:
-            # Single meaningful word but in a phrase context
-            return True
-            
-        return False
+        return len(meaningful_words) >= 1 or len(words) >= 2
 
     def _clean_transcript(self, text: str) -> str:
         """Clean and normalize transcript with phonetic misrecognition corrections."""
@@ -84,7 +72,6 @@ class ImprovedListener:
             return ""
             
         cleaned = ' '.join(text.strip().split())
-        
         corrections = {
             "entry cavity": "antigravity",
             "anti gravity": "antigravity",
@@ -128,16 +115,25 @@ class ImprovedListener:
             except Exception:
                 pass
             
-            with self.microphone as source:
-                try:
-                    audio = self.recognizer.listen(
-                        source, 
-                        timeout=timeout, 
-                        phrase_time_limit=phrase_time_limit
-                    )
-                except sr.WaitTimeoutError:
-                    self.logger.info("Listening timeout - no speech detected")
-                    return None, 0.0
+            if self.microphone:
+                with self.microphone as source:
+                    try:
+                        audio = self.recognizer.listen(
+                            source, 
+                            timeout=timeout, 
+                            phrase_time_limit=phrase_time_limit
+                        )
+                    except sr.WaitTimeoutError:
+                        self.logger.info("Listening timeout - no speech detected")
+                        return None, 0.0
+            else:
+                import sounddevice as sd
+                sample_rate = 16000
+                duration = 4
+                audio_data = sd.rec(int(duration * sample_rate), samplerate=sample_rate, channels=1, dtype='int16')
+                sd.wait()
+                raw_pcm = audio_data.tobytes()
+                audio = sr.AudioData(raw_pcm, sample_rate, 2)
 
             self.logger.info("Processing audio...")
 

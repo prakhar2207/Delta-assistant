@@ -187,6 +187,8 @@ class AutonomousDeltaVoiceApp:
                     app_qt = QApplication(sys.argv)
                 qt_gui = PySideAvatarGUI()
                 qt_gui.show()
+                qt_gui.raise_()
+                qt_gui.activateWindow()
                 qt_gui.set_status("🟢 Delta Active — 2D Avatar AI GUI Live", "idle")
                 logger.info("🎨 PySide6 2D Avatar AI GUI launched.")
                 app_qt.exec()
